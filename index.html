@@ -1200,6 +1200,15 @@ function initSetup() {
   // setup 모드
   $('gaugeCtrl').classList.add('hidden');
 
+  // 이전 판의 사진 인식 결과 · 로그 초기화
+  $('imageDetectStatus').textContent = '';
+  $('imageDetectDetail').innerHTML = '';
+  $('reselectImageStatus').textContent = '';
+  $('reselectImageDetail').innerHTML = '';
+  $('log').innerHTML = '';
+  pendingOpenedIds = new Set();
+  gaugeImportNotice = '';
+
   drawBoard();
   updateSetupCounter();
   renderSetup();
