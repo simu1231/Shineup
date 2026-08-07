@@ -1294,18 +1294,49 @@ function classifyHue(h, s) {
 }
 
 function medianHsvAt(data, w, h, cx, cy, r) {
-  const rs=[],gs=[],bs=[];
+  const pts = [];
   for (let dx=-r; dx<=r; dx++) for (let dy=-r; dy<=r; dy++) {
     const x=cx+dx, y=cy+dy;
     if (x<0||y<0||x>=w||y>=h) continue;
     const i=(y*w+x)*4;
-    rs.push(data[i]); gs.push(data[i+1]); bs.push(data[i+2]);
+    const rr=data[i], gg=data[i+1], bb=data[i+2];
+    pts.push([rr, gg, bb, rgb2hsv(rr,gg,bb)[1]]); // [r,g,b,sat]
   }
-  if (rs.length === 0) return null;
-  rs.sort((a,b)=>a-b); gs.sort((a,b)=>a-b); bs.sort((a,b)=>a-b);
+  if (pts.length === 0) return null;
+  // 표본 창이 하트 몸통과 반짝이는 하이라이트(거의 흰색·저채도) 경계에 걸치면, 채널별 중앙값이
+  // 그 사이 어중간한 색으로 섞여 색조가 튀어버릴 수 있다(예: 회색빛 픽셀 하나 때문에 색조가 크게 흔들림).
+  // 저채도(하이라이트/외곽선 anti-aliasing로 추정) 픽셀은 빼고, 채도 있는 픽셀들만으로 중앙값을 낸다.
+  const colorful = pts.filter(p => p[3] >= 25);
+  const pool = colorful.length > 0 ? colorful : pts;
+  const rs = pool.map(p=>p[0]).sort((a,b)=>a-b);
+  const gs = pool.map(p=>p[1]).sort((a,b)=>a-b);
+  const bs = pool.map(p=>p[2]).sort((a,b)=>a-b);
   const mid = Math.floor(rs.length/2);
   return rgb2hsv(rs[mid], gs[mid], bs[mid]);
 }
+// medianHsvAt는 R/G/B를 채널별로 각각 중앙값 내는데, 그렇게 합친 색이 실제로 창 안 어떤 픽셀의
+// 색과도 안 맞는 "가짜 중간색"이 될 수 있다(하이라이트·외곽선 픽셀 몇 개가 섞이면 색조가 확 틀어짐).
+// 최종 색상 판정은 그 대신, 창 안의 픽셀 하나하나를 각각 분류해서 다수결로 정한다 — 개별 픽셀 대부분이
+// 노랑으로 읽히면 노랑이 이기는 식이라, 소수의 튀는 픽셀에 훨씬 덜 흔들린다.
+function majorityColorAt(data, w, h, cx, cy, r) {
+  const votes = {};
+  let total = 0;
+  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+    const x = cx + dx, y = cy + dy;
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const i = (y * w + x) * 4;
+    const [hh, ss] = rgb2hsv(data[i], data[i+1], data[i+2]);
+    const c = classifyHue(hh, ss);
+    if (!c) continue;
+    votes[c] = (votes[c] || 0) + 1;
+    total++;
+  }
+  if (total === 0) return { color: null, confidence: 0 };
+  let best = null, bestN = 0;
+  for (const c in votes) if (votes[c] > bestN) { bestN = votes[c]; best = c; }
+  return { color: best, confidence: bestN / total };
+}
+
 function hueDist(a, b) {
   const d = Math.abs(a - b) % 360;
   return d > 180 ? 360 - d : d;
@@ -1341,8 +1372,8 @@ function detectHeartAt(data, w, h, cxN, cyN, contentScale) {
   const opened = heartAvgValue(data, w, h, cx, cy) > 82;
 
   if (rainbow) return { color: 'rainbow', confidence: 0.7, opened };
-  const color = classifyHue(hue, sat);
-  return { color, confidence: color ? Math.min(1, sat/50) : 0, opened };
+  const vote = majorityColorAt(data, w, h, cx, cy, 2);
+  return { color: vote.color, confidence: vote.confidence, opened };
 }
 
 function detectColorsFromImage(file, onlyIds) {
