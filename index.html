@@ -152,6 +152,7 @@
     border: 1px solid rgba(255,255,255,0.25); color: #fff; font-weight: 700;
   }
   .image-detect-detail .chip.low-conf { border-color: #ffd700; box-shadow: 0 0 6px rgba(255,215,0,0.5); }
+  .image-detect-detail .chip.opened { border: 2px solid #fff; }
   .image-detect-detail .chip.miss { background: rgba(0,0,0,0.3); color: #8070a0; border-style: dashed; }
 
   /* ── AI Panel ── */
@@ -1286,23 +1287,38 @@ function hueDist(a, b) {
   return d > 180 ? 360 - d : d;
 }
 
-function detectHeartAt(data, w, h, cxN, cyN) {
+// 열린(활성화된) 하트는 닫힌 하트보다 훨씬 밝은 빛나는 크리스탈로 렌더링된다(실측: 열림 93~97, 닫힘 52~70 — 격차 큼).
+function heartAvgValue(data, w, h, cx, cy) {
+  let sumV = 0, n = 0;
+  for (let dx=-10; dx<=10; dx+=2) for (let dy=-10; dy<=10; dy+=2) {
+    const x=cx+dx, y=cy+dy;
+    if (x<0||y<0||x>=w||y>=h) continue;
+    const i=(y*w+x)*4;
+    const [,,v] = rgb2hsv(data[i],data[i+1],data[i+2]);
+    sumV += v; n++;
+  }
+  return n ? sumV/n : 0;
+}
+
+function detectHeartAt(data, w, h, cxN, cyN, contentScale) {
   const cx = Math.round(cxN), cy = Math.round(cyN);
   // 하트 중앙(대표색) — 외곽선/하이라이트를 피해서 잡은 지점
   const center = medianHsvAt(data, w, h, cx, cy, 2);
-  if (!center) return { color: null, confidence: 0 };
+  if (!center) return { color: null, confidence: 0, opened: false };
   const [hue, sat] = center;
 
   // 레인보우 판별: 빨강·노랑·초록·파랑 하트는 위쪽 중앙부터 아래쪽 끝까지 색조가 거의 안 변하지만
   // (실측 최대 22°), 레인보우는 스프라이트 자체가 위→아래로 색이 계속 바뀌는 그라데이션이라
   // 같은 두 지점 사이 색조 차이가 훨씬 크다(실측 최소 69°). 중앙과 하트 아래쪽 끝 지점을 비교해서 구분한다.
-  const bottomOffset = Math.round(12 * (h / 960)); // 1280x960 참고 이미지 기준 오프셋 → 실제 이미지 크기에 비례 스케일
+  const bottomOffset = Math.round(12 * contentScale); // 1280x960 참고 이미지 기준 오프셋 → 실제 게임 콘텐츠 크기에 비례 스케일
   const bottom = medianHsvAt(data, w, h, cx, cy + bottomOffset, 2);
   const rainbow = bottom ? hueDist(hue, bottom[0]) > 45 : false;
 
-  if (rainbow) return { color: 'rainbow', confidence: 0.7 };
+  const opened = heartAvgValue(data, w, h, cx, cy) > 82;
+
+  if (rainbow) return { color: 'rainbow', confidence: 0.7, opened };
   const color = classifyHue(hue, sat);
-  return { color, confidence: color ? Math.min(1, sat/50) : 0 };
+  return { color, confidence: color ? Math.min(1, sat/50) : 0, opened };
 }
 
 function detectColorsFromImage(file, onlyIds) {
@@ -1317,11 +1333,19 @@ function detectColorsFromImage(file, onlyIds) {
         ctx.drawImage(img, 0, 0);
         const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const w = canvas.width, h = canvas.height;
+        // 창모드 등으로 상단에 타이틀 바가 붙으면 세로 길이만 늘어나고(가로는 그대로) 그 여백은
+        // 비율에 맞춰 늘어나는 게 아니라 위쪽에 고정 픽셀만큼 그대로 얹힌다. 그래서 전체 높이에
+        // 단순 비례(pos*h)시키면 타이틀 바가 있는 스크린샷에서 좌표가 아래로 밀려버린다.
+        // 대신 "가로 비율로 추정한 실제 게임 콘텐츠 높이"를 기준 삼고, 남는 세로 여백은
+        // 위쪽 고정 오프셋으로 취급해 그 아래부터 비율 계산을 한다.
+        const contentScale = w / 1280;
+        const expectedH = 960 * contentScale;
+        const topOffset = Math.max(0, h - expectedH);
         const results = [];
         HEART_IMG_POS.forEach((pos, id) => {
           if (onlyIds && !onlyIds.includes(id)) return;
-          const det = detectHeartAt(data, w, h, pos[0]*w, pos[1]*h);
-          results.push({ id, color: det.color, confidence: det.confidence });
+          const det = detectHeartAt(data, w, h, pos[0]*w, topOffset + pos[1]*expectedH, contentScale);
+          results.push({ id, color: det.color, confidence: det.confidence, opened: det.opened });
         });
         resolve(results);
       };
@@ -1332,6 +1356,11 @@ function detectColorsFromImage(file, onlyIds) {
     reader.readAsDataURL(file);
   });
 }
+
+// setup 모드 사진 인식에서 이미 열린 상태로 보이는 하트 id — 게임 시작 시 state.opened에 반영된다.
+let pendingOpenedIds = new Set();
+// 하트 상태를 사진으로 가져왔을 때, 게이지는 알 수 없다는 안내를 AI 분석 첫 표시에 한 번 붙여준다.
+let gaugeImportNotice = '';
 
 async function handleImageDetect(file, forMode) {
   const statusEl = forMode === 'reselect' ? $('reselectImageStatus') : $('imageDetectStatus');
@@ -1344,7 +1373,8 @@ async function handleImageDetect(file, forMode) {
       : null;
     const results = await detectColorsFromImage(file, onlyIds);
     results.sort((a, b) => a.id - b.id);
-    let applied = 0, lowConfidence = 0;
+    let applied = 0, lowConfidence = 0, openedCount = 0;
+    if (forMode !== 'reselect') pendingOpenedIds = new Set();
     for (const r of results) {
       const chip = document.createElement('span');
       if (r.color) {
@@ -1352,10 +1382,11 @@ async function handleImageDetect(file, forMode) {
         applied++;
         const low = r.confidence < 0.5;
         if (low) lowConfidence++;
-        chip.className = 'chip' + (low ? ' low-conf' : '');
+        if (forMode !== 'reselect' && r.opened) { pendingOpenedIds.add(r.id); openedCount++; }
+        chip.className = 'chip' + (low ? ' low-conf' : '') + (r.opened ? ' opened' : '');
         chip.style.background = COLOR_STATS[r.color].fill.startsWith('url') ? 'linear-gradient(135deg,#ff5a5a,#ffcf3a,#5ad87a,#4a90ff,#b878ff)' : COLOR_STATS[r.color].fill;
         chip.style.color = (r.color === 'yellow' || r.color === 'rainbow') ? '#3a2a00' : '#fff';
-        chip.textContent = `#${r.id} ${COLOR_STATS[r.color].name}${low ? ' ⚠' : ''}`;
+        chip.textContent = `#${r.id} ${COLOR_STATS[r.color].name}${r.opened ? ' 🔓' : ''}${low ? ' ⚠' : ''}`;
       } else {
         chip.className = 'chip miss';
         chip.textContent = `#${r.id} 인식 실패`;
@@ -1364,7 +1395,7 @@ async function handleImageDetect(file, forMode) {
     }
     drawBoard();
     const total = results.length;
-    statusEl.textContent = `인식 완료: ${total}개 중 ${applied}개 적용${lowConfidence ? ` (신뢰도 낮음 ${lowConfidence}개 — 아래 ⚠ 표시 확인 후 필요하면 직접 클릭해 수정하세요)` : ''}`;
+    statusEl.textContent = `인식 완료: ${total}개 중 ${applied}개 적용${lowConfidence ? ` (신뢰도 낮음 ${lowConfidence}개 — 아래 ⚠ 표시 확인 후 필요하면 직접 클릭해 수정하세요)` : ''}${openedCount ? ` · 🔓 이미 열린 하트 ${openedCount}개 감지됨 (게임 시작 시 자동 반영)` : ''}`;
   } catch (e) {
     statusEl.textContent = '인식 실패: ' + e.message;
   }
@@ -1391,7 +1422,13 @@ function startGame() {
   mode = 'play'; aiChoice = null;
 
   hearts = HEART_POSITIONS.map(h => ({ ...h, color: userColorChoices[h.id] }));
-  state = { gauge: GAUGE_MAX, opened: new Set(), buff: 0, attempts: 0, over: false, consecBlue: 0 };
+  // 사진 인식에서 이미 열린 것으로 판단된 하트가 있으면 그대로 반영 (진행 중이던 판 그대로 이어서 시작)
+  state = { gauge: GAUGE_MAX, opened: new Set(pendingOpenedIds), buff: 0, attempts: 0, over: false, consecBlue: 0 };
+  const importedOpened = pendingOpenedIds.size;
+  pendingOpenedIds = new Set();
+  gaugeImportNotice = importedOpened
+    ? `📷 사진에서 열린 하트 ${importedOpened}개를 반영했습니다 — 게이지는 알 수 없으니 위 입력에서 실제 값으로 직접 맞춰주세요.`
+    : '';
   history = [captureState()]; historyIdx = 0;
 
   $('setupBar').classList.add('hidden');
@@ -2043,6 +2080,10 @@ function aiAnalyze() {
     r += ` | 그룹: <span class="ai-hl">${groupPriority.map(g=>g+'그룹').join(', ')}</span>`;
   } else {
     r += ` | <span class="ai-note">전체 완성</span>`;
+  }
+  if (gaugeImportNotice) {
+    r += `<br><span class="ai-note">${gaugeImportNotice}</span>`;
+    gaugeImportNotice = '';
   }
   $('aiReasoning').innerHTML = r;
 
