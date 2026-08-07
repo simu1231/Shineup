@@ -1,3 +1,8 @@
+<!--
+  원작: https://github.com/bbyakmyo/Shineup (백묘, https://bbyakmyo.github.io/Shineup/)
+  이 포크는 AI 추천 점수식을 정확한 DP(동적 계획법) 기반 최적 정책 계산으로 교체했습니다.
+  자세한 변경 내용은 README.md 및 아래 "DP Engine" 섹션 참고.
+-->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1491,6 +1496,176 @@ function endGame(win) {
   log(win?'모든 하트를 열었습니다!':'사랑과 정의의 힘이 모두 소진되었습니다.', win?'ok':'fail');
 }
 
+/* ================= DP Engine (정확한 최적 정책 계산) ================= */
+// 상태 = (mask: 열린 하트 비트마스크, gauge, buff) → 목표 달성 확률(0~1).
+// 성공 시 mask는 항상 더 큰 값으로만 바뀌고, 실패 시 gauge만 줄어들기 때문에
+// popcount 내림차순 → gauge 오름차순 순서로 한 번만 훑으면(역순 귀납법) 반복 없이 정확히 풀린다.
+
+function popcount(x) {
+  x = x - ((x >> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >> 2) & 0x33333333);
+  return (((x + (x >> 4)) & 0x0f0f0f0f) * 0x01010101) >> 24;
+}
+
+const FAIL_DMG_LIST = {};
+for (const c of ALL_COLORS) {
+  const st = COLOR_STATS[c];
+  const list = [];
+  for (let d = st.failMin; d <= st.failMax; d++) list.push(d);
+  FAIL_DMG_LIST[c] = list;
+}
+
+// heartIds: 이 DP가 다루는 하트 id 목록 (로컬 인덱스 0..n-1에 대응)
+// colorOf(id): 색상 문자열, chainIdsOf(id): 레인보우 체인으로 함께 열리는 id 목록(본인 포함)
+// goalIds: 이 id들이 모두 열리면 목표 달성으로 취급 (미지정 시 heartIds 전체 = 완전 클리어)
+function solveDP(heartIds, colorOf, chainIdsOf, gaugeMax, goalIds) {
+  const n = heartIds.length;
+  const idOfLocal = new Map(heartIds.map((id, i) => [id, i]));
+  const full = (1 << n) - 1;
+  let goalMask = 0;
+  for (const id of (goalIds || heartIds)) {
+    const li = idOfLocal.get(id);
+    if (li !== undefined) goalMask |= (1 << li);
+  }
+
+  const prob = new Float64Array(n), buffProb = new Float64Array(n);
+  const isYellow = new Uint8Array(n), isGreen = new Uint8Array(n);
+  const chainBits = new Int32Array(n);
+  const failLists = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const id = heartIds[i];
+    const c = colorOf(id);
+    const st = COLOR_STATS[c];
+    prob[i] = st.prob;
+    buffProb[i] = Math.min(1, st.prob + GREEN_BUFF);
+    isYellow[i] = c === 'yellow' ? 1 : 0;
+    isGreen[i] = c === 'green' ? 1 : 0;
+    failLists[i] = FAIL_DMG_LIST[c];
+    let bits = (1 << i);
+    if (c === 'rainbow') {
+      for (const nid of chainIdsOf(id)) {
+        const li = idOfLocal.get(nid);
+        if (li !== undefined) bits |= (1 << li);
+      }
+    }
+    chainBits[i] = bits;
+  }
+
+  const G1 = gaugeMax + 1;
+  const stride = G1 * 2;
+  const V = new Float32Array((full + 1) * stride);
+  const at = (mask, gauge, buff) => mask * stride + gauge * 2 + buff;
+
+  const byPop = [];
+  for (let p = 0; p <= n; p++) byPop.push([]);
+  for (let m = 0; m <= full; m++) byPop[popcount(m)].push(m);
+
+  for (let p = n; p >= 0; p--) {
+    for (const mask of byPop[p]) {
+      const win = (mask & goalMask) === goalMask;
+      if (win) {
+        for (let g = 0; g <= gaugeMax; g++) { V[at(mask, g, 0)] = 1; V[at(mask, g, 1)] = 1; }
+        continue;
+      }
+      V[at(mask, 0, 0)] = 0; V[at(mask, 0, 1)] = 0;
+      for (let g = 1; g <= gaugeMax; g++) {
+        for (let buff = 0; buff <= 1; buff++) {
+          let best = 0;
+          for (let i = 0; i < n; i++) {
+            if (mask & (1 << i)) continue;
+            const pSucc = buff ? buffProb[i] : prob[i];
+            const newMask = mask | chainBits[i];
+            const newGauge = isYellow[i] ? Math.min(gaugeMax, g + YELLOW_HEAL) : g;
+            const newBuff = isGreen[i] ? 1 : 0;
+            const succVal = (newMask & goalMask) === goalMask ? 1 : V[at(newMask, newGauge, newBuff)];
+
+            const dmgs = failLists[i];
+            let failSum = 0;
+            for (let k = 0; k < dmgs.length; k++) {
+              const ng = g - dmgs[k];
+              if (ng > 0) failSum += V[at(mask, ng, 0)];
+            }
+            const failVal = failSum / dmgs.length;
+
+            const q = pSucc * succVal + (1 - pSucc) * failVal;
+            if (q > best) best = q;
+          }
+          V[at(mask, g, buff)] = best;
+        }
+      }
+    }
+  }
+
+  return {
+    n, full, gaugeMax, heartIds, idOfLocal, goalMask,
+    valueAt(openedIdIterable, gauge, buff) {
+      let mask = 0;
+      for (const id of openedIdIterable) { const li = idOfLocal.get(id); if (li !== undefined) mask |= (1 << li); }
+      const g = Math.max(0, Math.min(gaugeMax, Math.round(gauge)));
+      if ((mask & goalMask) === goalMask) return 1;
+      if (g <= 0) return 0;
+      return V[at(mask, g, buff ? 1 : 0)];
+    },
+  };
+}
+
+// 파랑 성공 시 남은 하트 색상이 실제 게임에서 무작위로 재배치되므로 정확히 풀 수 없다.
+// 남은 하트들에 대해 무작위 색을 여러 번 표본추출(sample)해 각각 정확히 DP를 풀고 평균낸
+// 몬테카를로 추정치를 사용한다. (보고서에서 검증에 사용한 것과 같은 근사 방식)
+// 표본 하나당 최대 2^11칸짜리 DP를 통째로 풀어야 해서(부분 상태만 조회하는 지름길이 없음)
+// 클릭할 때마다 다시 돌리면 수백 ms~수 초가 걸린다 — 게이지를 5 단위로 버킷해 캐싱한다.
+const blueValueCache = new Map();
+function estimateBlueValue(clickedId, openedIdSet, gauge) {
+  const remaining = hearts.map(h => h.id).filter(id => id !== clickedId && !openedIdSet.has(id));
+  if (remaining.length === 0) return 1;
+  const gBucket = Math.max(1, Math.min(GAUGE_MAX, Math.round(gauge / 5) * 5));
+  const key = clickedId + '|' + remaining.join(',') + '|' + gBucket;
+  if (blueValueCache.has(key)) return blueValueCache.get(key);
+
+  const K = remaining.length >= 9 ? 3 : remaining.length >= 6 ? 8 : 15;
+  let sum = 0;
+  for (let s = 0; s < K; s++) {
+    const sampledColor = {};
+    for (const id of remaining) sampledColor[id] = ALL_COLORS[Math.floor(Math.random() * ALL_COLORS.length)];
+    const sub = solveDP(remaining, id => sampledColor[id], id => CHAIN_MAP[id] || [id], GAUGE_MAX, remaining);
+    sum += sub.valueAt([], gBucket, 0);
+  }
+  const val = sum / K;
+  blueValueCache.set(key, val);
+  return val;
+}
+
+// 전체 12개 완성 목표 DP — 하트 색 구성이 바뀔 때만(게임 시작/재배치) 재계산, 그 외엔 캐시된 표를 조회만 한다.
+let dpMain = null, dpMainSig = '';
+function getMainDP() {
+  const sig = hearts.map(h => h.color).join(',');
+  if (!dpMain || dpMainSig !== sig) {
+    const ids = hearts.map(h => h.id);
+    dpMain = solveDP(ids, id => hearts[id].color, id => CHAIN_MAP[id] || [id], GAUGE_MAX, ids);
+    dpMainSig = sig;
+  }
+  return dpMain;
+}
+
+// 그룹 우선 목표 DP — 선택된 그룹의 하트를 모두 여는 확률을 정확히 최대화한다.
+// (구 버전의 canAll 추정치는 Jensen 부등식 오류로 낙관적이었는데, 이제 그 추정 자체가 필요 없다)
+let dpGroup = null, dpGroupSig = '';
+function getGroupDP() {
+  if (groupPriority.length === 0) return null;
+  const sig = hearts.map(h => h.color).join(',') + '|' + [...groupPriority].sort().join(',');
+  if (!dpGroup || dpGroupSig !== sig) {
+    const ids = hearts.map(h => h.id);
+    const goalIds = [];
+    for (const gNum of groupPriority) {
+      for (const hid of (GROUP_DEFS[gNum] || [])) if (!goalIds.includes(hid)) goalIds.push(hid);
+    }
+    dpGroup = solveDP(ids, id => hearts[id].color, id => CHAIN_MAP[id] || [id], GAUGE_MAX, goalIds);
+    dpGroupSig = sig;
+  }
+  return dpGroup;
+}
+
 /* ================= AI System ================= */
 function aiAnalyze() {
   if (mode !== 'play' || state.over) {
@@ -1510,122 +1685,63 @@ function aiAnalyze() {
 
   const gaugeRatio = state.gauge / GAUGE_MAX;
 
+  // 그룹이 선택되어 있으면 "선택된 그룹을 모두 여는" 확률을, 아니면 "전체 12개 완성" 확률을
+  // 정확히 최대화하는 DP 정책표를 사용한다. 색 구성이 바뀌지 않는 한 캐시된 표를 그대로 조회만 한다.
+  const useGroupDP = groupPriority.length > 0;
+  const dp = useGroupDP ? getGroupDP() : getMainDP();
+  const goalSet = useGroupDP ? new Set(dp.heartIds.filter((id, i) => dp.goalMask & (1 << i))) : null;
+  const buffActive = state.buff > 0;
+
   const analyses = candidates.map(h => {
     const st = COLOR_STATS[h.color];
-    const prob = Math.min(1, st.prob + state.buff);
+    const prob = buffActive ? Math.min(1, st.prob + GREEN_BUFF) : st.prob;
     const avgDmg = (st.failMin + st.failMax) / 2;
     const expectedDmg = (1 - prob) * avgDmg;
 
     let heartsGain = 1;
     let special = '';
+    let succVal;
 
     if (h.color === 'rainbow') {
       const chain = CHAIN_MAP[h.id] || [h.id];
-      for (const nid of chain) {
-        if (state.opened.has(nid) || nid === h.id) continue;
-        const ch = hearts[nid];
-        let penalty = 0;
-        if (ch.color === 'green') penalty = 3;
-        else if (ch.color === 'yellow') penalty = gaugeRatio < 0.5 ? 2 : 1;
-        else if (ch.color === 'blue') penalty = 1;
-        heartsGain += (10 - penalty) / 10;
-      }
-      special = `체인 ${heartsGain.toFixed(1)}개 동시 오픈`;
+      heartsGain = chain.filter(nid => !state.opened.has(nid)).length;
+      special = `체인 ${heartsGain}개 동시 오픈`;
+      const newOpened = new Set(state.opened);
+      for (const nid of chain) newOpened.add(nid);
+      succVal = dp.valueAt(newOpened, state.gauge, 0);
     } else if (h.color === 'yellow') {
       special = '게이지 +15 회복';
+      const newOpened = new Set(state.opened); newOpened.add(h.id);
+      succVal = dp.valueAt(newOpened, Math.min(GAUGE_MAX, state.gauge + YELLOW_HEAL), 0);
     } else if (h.color === 'green') {
       special = '다음 성공률 +20% 버프';
+      const newOpened = new Set(state.opened); newOpened.add(h.id);
+      succVal = dp.valueAt(newOpened, state.gauge, 1);
     } else if (h.color === 'blue') {
-      special = '전체 색상 랜덤 재배치';
+      // 파랑 성공 시 남은 하트 색이 실제로 무작위 재배치되므로 정확히 풀 수 없다 —
+      // 표본추출로 근사한 예상 승률을 함께 보여준다.
+      succVal = estimateBlueValue(h.id, state.opened, state.gauge);
+      special = `하트 재설정 (무작위) · 재배치 후 예상 승률 ${(succVal * 100).toFixed(1)}%`;
+    } else {
+      const newOpened = new Set(state.opened); newOpened.add(h.id);
+      succVal = dp.valueAt(newOpened, state.gauge, 0);
     }
 
-    // ── EV2: 노랑 회복 가치 + 초록 콤보 보너스 + 연속 리스크
-    let bonus = 0;
-    if (h.color === 'yellow') {
-      // 게이지가 낮을수록 +15 회복이 생존(전체 완성) 가치↑
-      // 2차 곡선 + 계수 강화: 저체력에서 노랑이 안전 하트를 역전하도록
-      // v11.4: 회복 효율 반영 (게이지 85 이하에서 효율 100%, 86+에서 캡 낭비 감소)
-      // v12.0: 노랑 보너스 튜닝 — 2차 곡선→1차 곡선, 배수 2.2→4, 저체력 가산 6→12 (50만 회×3 검증)
-      const healEff = Math.min(1, (GAUGE_MAX - state.gauge) / YELLOW_HEAL);
-      bonus = 15 * Math.pow(Math.max(0, 1 - gaugeRatio), 1) * 4 * prob * healEff;
-      // 게이지 30% 미만: 생존 우선 추가 가산
-      if (gaugeRatio < 0.30) bonus += 4 * prob;
-      // 게이지 90% 미만: 저체력 추가 가산 (시뮬레이션 검증 +12점으로 상향)
-      if (gaugeRatio < 0.90) bonus += 12 * prob;
-      special = `게이지 +15 회복 (≈+${bonus.toFixed(1)}점 가치)`;
-    } else if (h.color === 'green') {
-      special = '다음 성공률 +20% 버프';
-    } else if (h.color === 'blue') {
-      const others = candidates.filter(c => c.id !== h.id);
-      const remaining = others.length;
-      const lowValue = others.filter(c => c.color === 'red' || c.color === 'blue').length;
-      bonus = remaining * 0.3 + lowValue * 0.5;
-      // v12.1: 연속 파랑 보너스 점진 감소 (1/1/0.7/0.5/0.3/0) — 20만 회 검증 +0.25pP
-      const consec = state.consecBlue || 0;
-      const penArr = [1, 1, 0.7, 0.5, 0.3, 0];
-      const penIdx = Math.min(consec, penArr.length - 1);
-      bonus *= penArr[penIdx];
-      const penNote = consec >= 2 ? ` · 연속 파랑 ${consec}회 → 보너스 ${(penArr[penIdx]*100).toFixed(0)}%` : '';
-      special = `하트 재설정으로 (남은 ${remaining}개·저가치 ${lowValue}개 ≈+${bonus.toFixed(1)}점${penNote})`;
+    const dmgs = FAIL_DMG_LIST[h.color];
+    let failSum = 0;
+    for (let k = 0; k < dmgs.length; k++) {
+      const ng = state.gauge - dmgs[k];
+      failSum += ng > 0 ? dp.valueAt(state.opened, ng, 0) : 0;
+    }
+    const failVal = failSum / dmgs.length;
+
+    const score = prob * succVal + (1 - prob) * failVal;
+
+    if (useGroupDP && goalSet && goalSet.has(h.id)) {
+      special += special ? ' · 그룹 대상' : '그룹 대상';
     }
 
-    // 초록 콤보 보너스: 미개봉 레인보우 있을 때 버프 → 레인보우 콤보 가치
-    const hasUnopenedRainbow = hearts.some(x => x.color === 'rainbow' && !state.opened.has(x.id));
-    if (h.color === 'green' && hasUnopenedRainbow && state.buff === 0) {
-      bonus += 0.20 * 3.2 * 10 * 0.50; // 50% 성공 × 20% × 3.2×10
-      special += ' (레인보우 콤보)';
-    }
-
-    // 레인보우 게이지 비례 보너스: 고게이지일수록 도박 가치↑, 시뮬레이션 검증 (+5점×gaugeRatio)
-    if (h.color === 'rainbow') {
-      const rBonus = 5.0 * gaugeRatio;
-      bonus += rBonus;
-      special += ` (도박 +${rBonus.toFixed(1)}점)`;
-    }
-
-    // 연속 리스크 평가 (EV: 게이지<30%만 활성화 → EV2: 부드러운 곡선)
-    const continuousRisk = expectedDmg * Math.max(0, 0.4 - gaugeRatio) * 2.0;
-
-    let score = prob * heartsGain * 10 + bonus - expectedDmg - continuousRisk;
-
-    // ── 그룹 가중치 모드 (ev_group) ──
-    let groupBonus = 0;
-    let groupMode = false;
-    if (groupPriority.length > 0) {
-      // 전체 완성 가능성 평가
-      const avgFailDmg = candidates.reduce((s,c)=>s+(COLOR_STATS[c.color].failMin+COLOR_STATS[c.color].failMax)/2,0)/candidates.length;
-      const avgProb = candidates.reduce((s,c)=>s+Math.min(1,COLOR_STATS[c.color].prob+state.buff),0)/candidates.length;
-      const expFails = candidates.length*(1-avgProb)/avgProb;
-      const estCost = expFails*avgFailDmg;
-      const canAll = state.gauge > estCost*1.3;
-
-      if (!canAll) {
-        // fallback: 그룹 우선 모드
-        groupMode = true;
-        const groupHearts = [];
-        for (const gNum of groupPriority) {
-          for (const hid of (GROUP_DEFS[gNum]||[])) {
-            if (!state.opened.has(hid) && !groupHearts.includes(hid)) groupHearts.push(hid);
-          }
-        }
-        if (groupHearts.includes(h.id)) {
-          groupBonus = 5;
-          if (h.color === 'rainbow') {
-            const chain = CHAIN_MAP[h.id]||[h.id];
-            for (const nid of chain) {
-              if (state.opened.has(nid)||nid===h.id) continue;
-              if (groupHearts.includes(nid)) groupBonus += 3;
-            }
-          }
-        }
-        score += groupBonus;
-      }
-    }
-
-    let groupNote = '';
-    if (groupMode && groupBonus > 0) groupNote = ' [그룹+' + groupBonus + ']';
-
-    return { heart: h, prob, heartsGain, expectedDmg, score, special: special + groupNote };
+    return { heart: h, prob, heartsGain, expectedDmg, score, special };
   });
 
   analyses.sort((a, b) => b.score - a.score);
@@ -1643,10 +1759,10 @@ function aiAnalyze() {
   }
   $('aiReasoning').innerHTML = r;
 
-  // 추천
+  // 추천 (score = DP로 계산한 정확한 목표 달성 확률)
   let recHtml = '';
   recHtml += `하트 <span class="ai-hl">#${top.heart.id}</span> <span class="ai-note">${COLOR_STATS[top.heart.color].name} ${Math.round(top.prob*100)}%</span><br>`;
-  recHtml += `이득 ${top.heartsGain}개 · 피해 ${Math.round(top.expectedDmg)}<br>`;
+  recHtml += `예상 승률 <span class="ai-hl">${(top.score*100).toFixed(1)}%</span> · 이득 ${top.heartsGain}개 · 피해 ${Math.round(top.expectedDmg)}<br>`;
   if (top.special) recHtml += `<span class="ai-note">${top.special}</span>`;
   $('aiRec').innerHTML = recHtml;
 
@@ -1654,7 +1770,7 @@ function aiAnalyze() {
   if (second) {
     let secHtml = '';
     secHtml += `하트 <span class="ai-hl">#${second.heart.id}</span> <span class="ai-note">${COLOR_STATS[second.heart.color].name} ${Math.round(second.prob*100)}%</span><br>`;
-    secHtml += `이득 ${second.heartsGain}개 · 피해 ${Math.round(second.expectedDmg)}`;
+    secHtml += `예상 승률 ${(second.score*100).toFixed(1)}% · 이득 ${second.heartsGain}개 · 피해 ${Math.round(second.expectedDmg)}`;
     if (second.special) secHtml += `<br><span class="ai-note">${second.special}</span>`;
     $('aiSecond').innerHTML = secHtml;
     $('aiSecondCard').style.display = '';
