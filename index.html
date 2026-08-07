@@ -143,6 +143,16 @@
   .setup-bar .action-btn:hover { border-color: #e8c97a; color: #e8c97a; }
   .setup-bar .action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
   .setup-bar .hint, .reselect-bar .hint { font-size: 11px; color: #8070a0; text-align: center; }
+  .image-detect-detail {
+    display: flex; flex-wrap: wrap; gap: 4px; justify-content: center;
+    width: 100%;
+  }
+  .image-detect-detail .chip {
+    font-size: 10px; padding: 2px 7px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.25); color: #fff; font-weight: 700;
+  }
+  .image-detect-detail .chip.low-conf { border-color: #ffd700; box-shadow: 0 0 6px rgba(255,215,0,0.5); }
+  .image-detect-detail .chip.miss { background: rgba(0,0,0,0.3); color: #8070a0; border-style: dashed; }
 
   /* ── AI Panel ── */
   .ai-panel {
@@ -338,6 +348,34 @@
   }
   .palette-slice:hover { opacity: 0.8; stroke: #e8c97a; stroke-width: 2.5; }
   .palette-key { display: none; }
+
+  /* ── Play-mode 성공/실패 팝업 ── */
+  .play-action-menu {
+    position: fixed; z-index: 100; display: none;
+    background: rgba(20,10,40,0.95); border: 1px solid rgba(232,201,122,0.4);
+    border-radius: 12px; padding: 10px; box-shadow: 0 4px 18px rgba(0,0,0,0.5);
+    font-size: 12px; min-width: 160px;
+  }
+  .play-action-menu.visible { display: block; }
+  .pam-title { color: #e8c97a; font-weight: 700; margin-bottom: 6px; text-align: center; }
+  .pam-buttons { display: flex; gap: 6px; }
+  .pam-btn {
+    flex: 1; padding: 8px 0; font-size: 12px; font-weight: 700; font-family: inherit;
+    border-radius: 8px; cursor: pointer; transition: all 0.15s; border: 1px solid transparent;
+  }
+  .pam-success { background: rgba(60,160,90,0.35); color: #90eea0; border-color: rgba(144,238,160,0.5); }
+  .pam-success:hover { background: rgba(60,160,90,0.55); }
+  .pam-fail { background: rgba(160,60,60,0.35); color: #f09090; border-color: rgba(240,144,144,0.5); }
+  .pam-fail:hover { background: rgba(160,60,60,0.55); }
+  .pam-fail-form { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .pam-fail-form.hidden { display: none; }
+  .pam-fail-label { color: #c9b0e8; white-space: nowrap; }
+  #pamFailDmg {
+    width: 52px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(160,124,197,0.4);
+    background: rgba(0,0,0,0.35); color: #fff; font-family: inherit; font-size: 12px;
+  }
+  .pam-confirm { flex: none; padding: 6px 10px; background: rgba(232,201,122,0.3); color: #ffd700; border-color: rgba(255,215,0,0.5); }
+  .pam-confirm:hover { background: rgba(232,201,122,0.5); }
 
   /* ── Status ── */
   .status {
@@ -706,6 +744,7 @@
       <button class="action-btn" id="startGameBtn" disabled>게임 시작 ▶</button>
     </div>
     <span id="imageDetectStatus" class="hint"></span>
+    <div id="imageDetectDetail" class="image-detect-detail"></div>
   </div>
 
   <div class="setup-bar reselect-bar hidden" id="reselectBar">
@@ -714,6 +753,7 @@
     <input type="file" id="reselectImageInput" accept="image/*" class="hidden">
     <button class="action-btn" id="reselectDoneBtn">완료 ▶</button>
     <span id="reselectImageStatus" class="hint"></span>
+    <div id="reselectImageDetail" class="image-detect-detail"></div>
   </div>
 
   <div class="board-wrap">
@@ -758,6 +798,18 @@
       </svg>
       <div class="palette-key" id="paletteKey">0</div>
     </div>
+    <div class="play-action-menu" id="playActionMenu">
+      <div class="pam-title" id="pamTitle"></div>
+      <div class="pam-buttons">
+        <button class="pam-btn pam-success" id="pamSuccessBtn">✅ 성공</button>
+        <button class="pam-btn pam-fail" id="pamFailBtn">❌ 실패</button>
+      </div>
+      <div class="pam-fail-form hidden" id="pamFailForm">
+        <span class="pam-fail-label">게이지 감소량</span>
+        <input type="number" id="pamFailDmg" min="0" max="100" step="1">
+        <button class="pam-btn pam-confirm" id="pamFailConfirm">확인</button>
+      </div>
+    </div>
   </div>
 
 <!-- AI Panel -->
@@ -777,6 +829,8 @@
       </div>
     </div>
   </div>
+
+  <div id="log"></div>
 
   <!-- Group Priority Bar -->
   <div class="group-bar hidden" id="groupBar">
@@ -1284,22 +1338,36 @@ function detectColorsFromImage(file, onlyIds) {
 
 async function handleImageDetect(file, forMode) {
   const statusEl = forMode === 'reselect' ? $('reselectImageStatus') : $('imageDetectStatus');
+  const detailEl = forMode === 'reselect' ? $('reselectImageDetail') : $('imageDetectDetail');
   statusEl.textContent = '인식 중...';
+  detailEl.innerHTML = '';
   try {
     const onlyIds = forMode === 'reselect'
       ? hearts.map(h => h.id).filter(id => !state.opened.has(id))
       : null;
     const results = await detectColorsFromImage(file, onlyIds);
+    results.sort((a, b) => a.id - b.id);
     let applied = 0, lowConfidence = 0;
     for (const r of results) {
-      if (!r.color) continue;
-      assignColor(r.id, r.color);
-      applied++;
-      if (r.confidence < 0.5) lowConfidence++;
+      const chip = document.createElement('span');
+      if (r.color) {
+        assignColor(r.id, r.color);
+        applied++;
+        const low = r.confidence < 0.5;
+        if (low) lowConfidence++;
+        chip.className = 'chip' + (low ? ' low-conf' : '');
+        chip.style.background = COLOR_STATS[r.color].fill.startsWith('url') ? 'linear-gradient(135deg,#ff5a5a,#ffcf3a,#5ad87a,#4a90ff,#b878ff)' : COLOR_STATS[r.color].fill;
+        chip.style.color = (r.color === 'yellow' || r.color === 'rainbow') ? '#3a2a00' : '#fff';
+        chip.textContent = `#${r.id} ${COLOR_STATS[r.color].name}${low ? ' ⚠' : ''}`;
+      } else {
+        chip.className = 'chip miss';
+        chip.textContent = `#${r.id} 인식 실패`;
+      }
+      detailEl.appendChild(chip);
     }
     drawBoard();
     const total = results.length;
-    statusEl.textContent = `인식 완료: ${total}개 중 ${applied}개 적용${lowConfidence ? ` (신뢰도 낮음 ${lowConfidence}개 — 확인 후 필요하면 직접 클릭해 수정하세요)` : ''}`;
+    statusEl.textContent = `인식 완료: ${total}개 중 ${applied}개 적용${lowConfidence ? ` (신뢰도 낮음 ${lowConfidence}개 — 아래 ⚠ 표시 확인 후 필요하면 직접 클릭해 수정하세요)` : ''}`;
   } catch (e) {
     statusEl.textContent = '인식 실패: ' + e.message;
   }
@@ -1400,6 +1468,44 @@ function showHeartPalette(h) {
 }
 /* ================= [/PALETTE] ================= */
 
+/* ================= [PLAY ACTION MENU] ================= */
+// setup의 색상 팔레트와 같은 방식(호버 시 하트 위치에 팝업)으로,
+// play 모드에서는 실제 게임에서 나온 결과(성공/실패)를 골라 알려주는 팝업을 띄운다.
+let pamHideTimer = 0;
+let pamHeartId = -1;
+function cancelHidePamFn() { clearTimeout(pamHideTimer); }
+function hidePamDelayFn() {
+  clearTimeout(pamHideTimer);
+  pamHideTimer = setTimeout(hidePlayActionMenu, 200);
+}
+function showPlayActionMenu(h) {
+  if (mode !== 'play' || state.over || !h || state.opened.has(h.id)) return;
+  cancelHidePamFn();
+  pamHeartId = h.id;
+  const menu = $('playActionMenu');
+  if (!menu) return;
+  const st = COLOR_STATS[h.color];
+  $('pamTitle').textContent = `#${h.id} ${st.name} — 결과 선택`;
+  $('pamFailForm').classList.add('hidden');
+  $('pamFailDmg').value = Math.round((st.failMin + st.failMax) / 2);
+  const boardEl = $('board');
+  const pt = boardEl.createSVGPoint();
+  pt.x = h.x; pt.y = h.y;
+  const screenPt = pt.matrixTransform(boardEl.getScreenCTM());
+  menu.style.left = (screenPt.x - 80) + 'px';
+  menu.style.top  = (screenPt.y + 16) + 'px';
+  menu.classList.add('visible');
+}
+function hidePlayActionMenu() {
+  clearTimeout(pamHideTimer);
+  const p = $('playActionMenu');
+  if (p) p.classList.remove('visible');
+  const f = $('pamFailForm');
+  if (f) f.classList.add('hidden');
+  pamHeartId = -1;
+}
+/* ================= [/PLAY ACTION MENU] ================= */
+
 /* ================= Board Rendering ================= */
 function drawBoard() {
   const edgesG = $('edges'), heartsG = $('hearts'), labelsG = $('group-labels');
@@ -1440,23 +1546,33 @@ function drawBoard() {
     label.classList.add('heart-label');
     label.textContent = h.id; heartG.appendChild(label);
 
-    // Setup: hover→팔레트, play: click→onHeartClick
+    // Setup/reselect: hover→색상 팔레트, play: hover→성공/실패 팝업
     heartG.addEventListener('mouseenter', () => {
       if (mode === 'setup' || (mode === 'reselect' && !state?.opened?.has(h.id))) {
         showHeartPalette(h);
+      } else if (mode === 'play' && !state?.over && !state?.opened?.has(h.id)) {
+        showPlayActionMenu(h);
       }
     });
-    heartG.addEventListener('mouseleave', () => { hidePaletteDelayFn(); });
+    heartG.addEventListener('mouseleave', () => {
+      hidePaletteDelayFn();
+      hidePamDelayFn();
+    });
     heartG.addEventListener('touchstart', (ev) => {
       if (mode === 'setup' || (mode === 'reselect' && !state?.opened?.has(h.id))) {
         ev.stopPropagation();
         showHeartPalette(h);
+      } else if (mode === 'play' && !state?.over && !state?.opened?.has(h.id)) {
+        ev.stopPropagation();
+        showPlayActionMenu(h);
       }
     }, { passive: false });
     heartG.style.outline = 'none';
     heartG.setAttribute('tabindex', '0');
 
-    heartG.addEventListener('click', () => onHeartClick(h));
+    heartG.addEventListener('click', () => {
+      if (mode === 'play' && !state?.over && !state?.opened?.has(h.id)) showPlayActionMenu(h);
+    });
     posG.appendChild(heartG);
     heartsG.appendChild(posG);
     h.el = heartG;
@@ -1535,32 +1651,57 @@ function render() {
   }
 }
 
-function log() { /* removed */ }
+function log(msg, cls) {
+  const el = $('log');
+  if (!el) return;
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
 
 /* ================= Game Logic ================= */
-function onHeartClick(h) {
-  if (mode === 'setup' || mode === 'reselect') return;
-
-  // Play mode — 모든 클릭 강제 성공 (실패 시뮬레이션은 게이지 직접 조절)
-  if (state.over || state.opened.has(h.id)) return;
+// 이 도구는 실제 게임의 RNG를 대신 굴리지 않는다 — 실제 게임에서 하트를 누른 결과(성공/실패)를
+// 사용자가 그대로 알려주면, 그에 맞춰 게이지/버프 상태를 갱신하고 다음 추천을 다시 계산한다.
+function canActOnHeart(h) {
+  if (mode !== 'play' || state.over || !h || state.opened.has(h.id)) return false;
   const now = Date.now();
-  if (now - lastClickTime < 200) return;
+  if (now - lastClickTime < 200) return false;
   lastClickTime = now;
-  if (!h||!h.el) return;
+  return true;
+}
 
-  state.attempts++; state.buff = 0;
+function markHeartSuccess(h) {
+  if (!canActOnHeart(h)) return;
+  state.attempts++;
+  state.buff = 0; // 버프는 이번 시도에 쓰이고 소모됨 — 성공/실패 여부와 무관
   if (h.color === 'blue') state.consecBlue = (state.consecBlue || 0) + 1; else state.consecBlue = 0;
 
-  // Always succeed
   succeed(h);
   if (!state.over && state.opened.size === hearts.length) endGame(true);
 
   syncGauge(state.gauge);
   render();
-  if (mode === 'play' && !state.over) {
-    aiAnalyze();
-  }
+  if (mode === 'play' && !state.over) aiAnalyze();
+  pushHistory();
+}
 
+function markHeartFail(h, dmg) {
+  if (!canActOnHeart(h)) return;
+  state.attempts++;
+  const hadBuff = state.buff > 0;
+  state.buff = 0; // 실패해도 소모됨 — 다음 시도부터는 원래 확률로 복귀
+  state.consecBlue = 0;
+
+  const before = state.gauge;
+  state.gauge = Math.max(0, state.gauge - dmg);
+  log(`❌ ${COLOR_STATS[h.color].name} 실패 — 게이지 -${dmg} (${before}→${state.gauge})${hadBuff ? ' · 버프 소모됨(다음 시도부터 원래 확률)' : ''}`, 'fail');
+
+  syncGauge(state.gauge);
+  if (state.gauge <= 0) endGame(false);
+  render();
+  if (mode === 'play' && !state.over) aiAnalyze();
   pushHistory();
 }
 
@@ -1583,14 +1724,17 @@ function succeed(h) {
 
 function applyEffect(h) {
   switch (h.color) {
-    case 'yellow':
+    case 'yellow': {
+      const before = state.gauge;
       state.gauge = Math.min(GAUGE_MAX, state.gauge + YELLOW_HEAL);
+      const delta = state.gauge - before;
       syncGauge(state.gauge);
-      log(`→ 사랑과 정의의 힘 +${YELLOW_HEAL} 회복!`, 'effect');
+      log(`→ 사랑과 정의의 힘 +${delta} 회복! (${before}→${state.gauge})`, 'effect');
       break;
+    }
     case 'green':
       state.buff += GREEN_BUFF;
-      log(`→ 다음 성공률 +${Math.round(GREEN_BUFF*100)}% 상승!`, 'effect');
+      log(`→ 다음 시도 성공률 +${Math.round(GREEN_BUFF*100)}%p (딱 1번만 적용 — 그 시도가 실패해도 소모되어 그다음부턴 원래 확률로 돌아감)`, 'effect');
       break;
     case 'rainbow': {
       const chain = CHAIN_MAP[h.id] || [h.id];
@@ -1937,12 +2081,7 @@ function aiExecute() {
     $('aiReasoning').innerHTML = '실행할 추천이 없습니다.';
     return;
   }
-  onHeartClick(aiChoice);
-
-  // 자동으로 다음 분석 실행
-  setTimeout(() => {
-    if (!state.over) aiAnalyze();
-  }, 300);
+  showPlayActionMenu(aiChoice);
 }
 
 /* ================= Gauge Controls ================= */
@@ -2046,6 +2185,31 @@ buildPaletteSlices();
 // palette 영역 mouseenter/leave
 $('colorPalette').addEventListener('mouseenter', () => { cancelHidePaletteFn(); });
 $('colorPalette').addEventListener('mouseleave', () => { hidePaletteDelayFn(); });
+
+// play-action-menu 영역 mouseenter/leave + 버튼
+$('playActionMenu').addEventListener('mouseenter', () => { cancelHidePamFn(); });
+$('playActionMenu').addEventListener('mouseleave', () => { hidePamDelayFn(); });
+$('pamSuccessBtn').addEventListener('click', () => {
+  if (pamHeartId < 0) return;
+  const h = hearts[pamHeartId];
+  hidePlayActionMenu();
+  markHeartSuccess(h);
+});
+$('pamFailBtn').addEventListener('click', () => {
+  $('pamFailForm').classList.remove('hidden');
+  $('pamFailDmg').focus();
+  $('pamFailDmg').select();
+});
+$('pamFailConfirm').addEventListener('click', () => {
+  if (pamHeartId < 0) return;
+  const h = hearts[pamHeartId];
+  const dmg = Math.max(0, Math.min(100, parseInt($('pamFailDmg').value, 10) || 0));
+  hidePlayActionMenu();
+  markHeartFail(h, dmg);
+});
+$('pamFailDmg').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('pamFailConfirm').click(); }
+});
 
 // 키보드 1~5 단축키
 document.addEventListener('keydown', (e) => {
