@@ -51,6 +51,10 @@
     box-shadow: 0 0 40px rgba(130,94,194,0.25), 0 0 80px rgba(100,60,160,0.12),
                 inset 0 1px 0 rgba(255,255,255,0.04);
     border: 2px solid transparent; background-clip: padding-box;
+    transition: box-shadow 0.15s;
+  }
+  .game.drag-over {
+    box-shadow: 0 0 0 3px #ffd700, 0 0 40px rgba(255,215,0,0.4);
   }
   .game::before {
     content:''; position: absolute; inset: -2px; z-index: -1; border-radius: 18px;
@@ -1424,6 +1428,49 @@ $('reselectImageInput').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (file) handleImageDetect(file, 'reselect');
   e.target.value = '';
+});
+
+// 사진 인식: 버튼 클릭 외에 드래그&드롭 / Ctrl+V 붙여넣기로도 가능하게 한다.
+function currentImageDetectMode() {
+  if (mode === 'setup') return 'setup';
+  if (mode === 'reselect') return 'reselect';
+  return null;
+}
+
+const gameEl = document.querySelector('.game');
+let dragCounter = 0;
+document.addEventListener('dragover', (e) => { e.preventDefault(); });
+document.addEventListener('dragenter', (e) => {
+  if (!currentImageDetectMode()) return;
+  dragCounter++;
+  gameEl.classList.add('drag-over');
+});
+document.addEventListener('dragleave', () => {
+  if (dragCounter <= 0) return;
+  dragCounter--;
+  if (dragCounter === 0) gameEl.classList.remove('drag-over');
+});
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragCounter = 0;
+  gameEl.classList.remove('drag-over');
+  const forMode = currentImageDetectMode();
+  if (!forMode) return;
+  const file = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file && file.type.startsWith('image/')) handleImageDetect(file, forMode);
+});
+
+document.addEventListener('paste', (e) => {
+  const forMode = currentImageDetectMode();
+  if (!forMode) return;
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) { e.preventDefault(); handleImageDetect(file, forMode); break; }
+    }
+  }
 });
 
 /* ================= Play Mode ================= */
