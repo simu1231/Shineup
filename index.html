@@ -243,6 +243,14 @@
   .heart.labels-off .heart-label,
   #hearts.labels-off .heart-label { display: none; }
 
+  .rec-label {
+    font-size: 9px; font-weight: 900; text-anchor: middle; dominant-baseline: hanging;
+    paint-order: stroke; stroke: rgba(0,0,0,0.8); stroke-width: 3px; pointer-events: none;
+    font-family: 'Malgun Gothic','Segoe UI',sans-serif;
+  }
+  .rec-label.top { fill: #ffd700; }
+  .rec-label.second { fill: #c9d6e3; }
+
   .heart.opened {
     cursor: default; transform: scale(1.28);
     filter: brightness(1.15) saturate(1.2) drop-shadow(0 0 10px currentColor);
@@ -1669,6 +1677,16 @@ function drawBoard() {
       if (mode === 'play' && !state?.over && !state?.opened?.has(h.id)) showPlayActionMenu(h);
     });
     posG.appendChild(heartG);
+
+    // 추천/차선 표시 — heartG 밖(posG의 형제)에 둬서 하트 hover/opened 확대 효과에 영향받지 않는다.
+    const recLabel = document.createElementNS(SVG_NS,'text');
+    recLabel.setAttribute('x', 0);
+    recLabel.setAttribute('y', 22);
+    recLabel.classList.add('rec-label');
+    recLabel.textContent = '';
+    posG.appendChild(recLabel);
+    h.recLabelEl = recLabel;
+
     heartsG.appendChild(posG);
     h.el = heartG;
   }
@@ -2075,11 +2093,20 @@ function getCoverageDP() {
 }
 
 /* ================= AI System ================= */
+function clearRecLabels() {
+  hearts.forEach(h => {
+    if (!h.recLabelEl) return;
+    h.recLabelEl.textContent = '';
+    h.recLabelEl.classList.remove('top', 'second');
+  });
+}
+
 function aiAnalyze() {
   if (mode !== 'play' || state.over) {
     $('aiReasoning').textContent = state.over ? '게임이 이미 종료되었습니다.' : '먼저 색상을 설정하고 게임을 시작하세요.';
     $('aiRec').innerHTML = '';
     $('aiSecondCard').style.display = 'none';
+    clearRecLabels();
     return;
   }
 
@@ -2088,6 +2115,7 @@ function aiAnalyze() {
     $('aiReasoning').textContent = '모든 하트가 열렸습니다!';
     $('aiRec').innerHTML = '';
     $('aiSecondCard').style.display = 'none';
+    clearRecLabels();
     return;
   }
 
@@ -2170,6 +2198,11 @@ function aiAnalyze() {
 
   const top = analyses[0];
   const second = analyses.length > 1 ? analyses[1] : null;
+
+  clearRecLabels();
+  if (top.heart.recLabelEl) { top.heart.recLabelEl.textContent = '🎯 추천'; top.heart.recLabelEl.classList.add('top'); }
+  if (second && second.heart.recLabelEl) { second.heart.recLabelEl.textContent = '🥈 차선'; second.heart.recLabelEl.classList.add('second'); }
+
   const scoreLabel = dp.mode === 'coverage' ? '예상 하트 수' : '예상 승률';
   const fmtScore = (s) => dp.mode === 'coverage' ? `${s.toFixed(2)}개` : `${(s*100).toFixed(1)}%`;
 
