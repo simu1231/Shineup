@@ -1896,7 +1896,9 @@ function solveDP(heartIds, colorOf, chainIdsOf, gaugeMax, goalIds, mode) {
   for (let p = 0; p <= n; p++) byPop.push([]);
   for (let m = 0; m <= full; m++) byPop[popcount(m)].push(m);
 
-  const winVal = mode === 'coverage' ? n : 1;
+  // coverage 모드에서 "목표 달성"의 진짜 값은 goalMask에 켜진 하트 개수다(현재 코드베이스에서는
+  // coverage 호출이 전부 goalIds=heartIds 전체라 n과 같지만, 부분 목표에도 안전하도록 일반화해둔다).
+  const winVal = mode === 'coverage' ? popcount(goalMask) : 1;
   const loseVal = mode === 'coverage' ? (mask) => popcount(mask) : () => 0;
 
   for (let p = n; p >= 0; p--) {
