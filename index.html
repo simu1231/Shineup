@@ -1372,7 +1372,9 @@ function detectHeartAt(data, w, h, cxN, cyN, contentScale) {
   const opened = heartAvgValue(data, w, h, cx, cy) > 82;
 
   if (rainbow) return { color: 'rainbow', confidence: 0.7, opened };
-  const vote = majorityColorAt(data, w, h, cx, cy, 2);
+  // 반경을 2→3(25→49픽셀)으로 넓혀서 압축 방식이 다른 이미지(붙여넣기 등)에서 튀는 픽셀 몇 개에
+  // 다수결 결과가 흔들릴 여지를 줄인다. 하트 몸통의 매끈한 색 영역은 이보다 넓어서 여유가 있다.
+  const vote = majorityColorAt(data, w, h, cx, cy, 3);
   return { color: vote.color, confidence: vote.confidence, opened };
 }
 
