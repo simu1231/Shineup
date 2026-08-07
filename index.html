@@ -142,6 +142,7 @@
   }
   .setup-bar .action-btn:hover { border-color: #e8c97a; color: #e8c97a; }
   .setup-bar .action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .setup-bar .hint, .reselect-bar .hint { font-size: 11px; color: #8070a0; text-align: center; }
 
   /* ── AI Panel ── */
   .ai-panel {
@@ -700,13 +701,19 @@
   <div class="setup-bar" id="setupBar">
     <span id="setupCounter">0 / 12</span>
     <div class="setup-main">
+      <button class="action-btn" id="setupImageBtn">📷 사진으로 인식</button>
+      <input type="file" id="setupImageInput" accept="image/*" class="hidden">
       <button class="action-btn" id="startGameBtn" disabled>게임 시작 ▶</button>
     </div>
+    <span id="imageDetectStatus" class="hint"></span>
   </div>
 
   <div class="setup-bar reselect-bar hidden" id="reselectBar">
     <span class="label">파랑 효과: 남은 하트 색상을 다시 선택하세요</span>
+    <button class="action-btn" id="reselectImageBtn">📷 사진으로 인식</button>
+    <input type="file" id="reselectImageInput" accept="image/*" class="hidden">
     <button class="action-btn" id="reselectDoneBtn">완료 ▶</button>
+    <span id="reselectImageStatus" class="hint"></span>
   </div>
 
   <div class="board-wrap">
@@ -1172,6 +1179,144 @@ function randomSetup() {
   drawBoard();
   updateSetupCounter();
 }
+
+/* ================= 스크린샷에서 하트 색상 자동 인식 ================= */
+// 게임 화면에서 하트 12개의 위치는 항상 고정이므로(참고 스크린샷 기준 1280x960 비율),
+// 이미지 크기에 비례해 좌표를 잡고 그 위치의 색을 읽어 분류한다.
+// 하트 아이콘은 같은 스프라이트에 색상별로 색조(hue)만 다르게 입힌 형태라 hue 구간으로 잘 구분된다.
+// 레인보우만 예외로, 하트 안에서 색이 계속 바뀌므로 여러 지점의 색조가 얼마나 흩어져 있는지로 판별한다.
+const HEART_IMG_POS = [
+  [0.6234,0.3938],[0.5078,0.4354],[0.7492,0.4354],[0.4391,0.5344],
+  [0.6234,0.5260],[0.8102,0.5344],[0.5625,0.6115],[0.6813,0.6115],
+  [0.4633,0.6698],[0.7906,0.6698],[0.5609,0.7531],[0.6898,0.7531],
+];
+
+function rgb2hsv(r,g,b){
+  r/=255; g/=255; b/=255;
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+  let h=0;
+  if (d!==0){
+    if (mx===r) h=60*(((g-b)/d)%6);
+    else if (mx===g) h=60*((b-r)/d+2);
+    else h=60*((r-g)/d+4);
+  }
+  if (h<0) h+=360;
+  const s = mx===0?0:d/mx;
+  return [h, s*100, mx*100];
+}
+
+function classifyHue(h, s) {
+  if (s < 12) return null; // 채도가 너무 낮으면 배경/글로시 하이라이트를 짚었을 가능성이 큼
+  if (h >= 290 || h < 27) return 'red';
+  if (h < 71) return 'yellow';
+  if (h < 161) return 'green';
+  if (h < 236) return 'blue';
+  return null;
+}
+
+function detectHeartAt(data, w, h, cxN, cyN) {
+  const cx = Math.round(cxN), cy = Math.round(cyN);
+  // 중심부 5x5 중앙값 = 대표색 (외곽선/하이라이트 노이즈 회피)
+  const rs=[],gs=[],bs=[];
+  for (let dx=-2; dx<=2; dx++) for (let dy=-2; dy<=2; dy++) {
+    const x=cx+dx, y=cy+dy;
+    if (x<0||y<0||x>=w||y>=h) continue;
+    const i=(y*w+x)*4;
+    rs.push(data[i]); gs.push(data[i+1]); bs.push(data[i+2]);
+  }
+  if (rs.length === 0) return { color: null, confidence: 0 };
+  rs.sort((a,b)=>a-b); gs.sort((a,b)=>a-b); bs.sort((a,b)=>a-b);
+  const mid = Math.floor(rs.length/2);
+  const [hue, sat] = rgb2hsv(rs[mid], gs[mid], bs[mid]);
+
+  // 하트 안쪽 여러 지점의 색조 편차로 레인보우(다색) 여부 판정.
+  // 하트 아이콘 자체가 작아서(반경 4~5px 정도) 오프셋이 너무 크면 하트 밖 배경까지 걸려
+  // 색조가 흩어진 것처럼 오판(거짓 레인보우)하므로 반경을 하트 안쪽으로 좁게 잡는다.
+  const spreadOffsets = [[0,0],[0,-3],[0,3],[-3,0],[3,0],[-2,-2],[2,2],[-2,2],[2,-2]];
+  const hues = [];
+  for (const [dx,dy] of spreadOffsets) {
+    const x=cx+dx, y=cy+dy;
+    if (x<0||y<0||x>=w||y>=h) continue;
+    const i=(y*w+x)*4;
+    const [hh,ss] = rgb2hsv(data[i],data[i+1],data[i+2]);
+    if (ss > 25) hues.push(hh);
+  }
+  let rainbow = false;
+  if (hues.length >= 5) {
+    let sx=0, sy=0;
+    for (const hh of hues) { const r=hh*Math.PI/180; sx+=Math.cos(r); sy+=Math.sin(r); }
+    const R = Math.sqrt(sx*sx+sy*sy)/hues.length; // 1=색조 일치, 0=색조가 사방으로 흩어짐
+    if (R < 0.6) rainbow = true;
+  }
+
+  if (rainbow) return { color: 'rainbow', confidence: 0.5 };
+  const color = classifyHue(hue, sat);
+  return { color, confidence: color ? Math.min(1, sat/50) : 0 };
+}
+
+function detectColorsFromImage(file, onlyIds) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const w = canvas.width, h = canvas.height;
+        const results = [];
+        HEART_IMG_POS.forEach((pos, id) => {
+          if (onlyIds && !onlyIds.includes(id)) return;
+          const det = detectHeartAt(data, w, h, pos[0]*w, pos[1]*h);
+          results.push({ id, color: det.color, confidence: det.confidence });
+        });
+        resolve(results);
+      };
+      img.onerror = () => reject(new Error('이미지를 불러올 수 없습니다'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('파일을 읽을 수 없습니다'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleImageDetect(file, forMode) {
+  const statusEl = forMode === 'reselect' ? $('reselectImageStatus') : $('imageDetectStatus');
+  statusEl.textContent = '인식 중...';
+  try {
+    const onlyIds = forMode === 'reselect'
+      ? hearts.map(h => h.id).filter(id => !state.opened.has(id))
+      : null;
+    const results = await detectColorsFromImage(file, onlyIds);
+    let applied = 0, lowConfidence = 0;
+    for (const r of results) {
+      if (!r.color) continue;
+      assignColor(r.id, r.color);
+      applied++;
+      if (r.confidence < 0.5) lowConfidence++;
+    }
+    drawBoard();
+    const total = results.length;
+    statusEl.textContent = `인식 완료: ${total}개 중 ${applied}개 적용${lowConfidence ? ` (신뢰도 낮음 ${lowConfidence}개 — 확인 후 필요하면 직접 클릭해 수정하세요)` : ''}`;
+  } catch (e) {
+    statusEl.textContent = '인식 실패: ' + e.message;
+  }
+}
+
+$('setupImageBtn').addEventListener('click', () => $('setupImageInput').click());
+$('setupImageInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) handleImageDetect(file, 'setup');
+  e.target.value = '';
+});
+$('reselectImageBtn').addEventListener('click', () => $('reselectImageInput').click());
+$('reselectImageInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) handleImageDetect(file, 'reselect');
+  e.target.value = '';
+});
 
 /* ================= Play Mode ================= */
 function startGame() {
