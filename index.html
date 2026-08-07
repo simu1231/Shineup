@@ -1268,42 +1268,39 @@ function classifyHue(h, s) {
   return null;
 }
 
-function detectHeartAt(data, w, h, cxN, cyN) {
-  const cx = Math.round(cxN), cy = Math.round(cyN);
-  // 중심부 5x5 중앙값 = 대표색 (외곽선/하이라이트 노이즈 회피)
+function medianHsvAt(data, w, h, cx, cy, r) {
   const rs=[],gs=[],bs=[];
-  for (let dx=-2; dx<=2; dx++) for (let dy=-2; dy<=2; dy++) {
+  for (let dx=-r; dx<=r; dx++) for (let dy=-r; dy<=r; dy++) {
     const x=cx+dx, y=cy+dy;
     if (x<0||y<0||x>=w||y>=h) continue;
     const i=(y*w+x)*4;
     rs.push(data[i]); gs.push(data[i+1]); bs.push(data[i+2]);
   }
-  if (rs.length === 0) return { color: null, confidence: 0 };
+  if (rs.length === 0) return null;
   rs.sort((a,b)=>a-b); gs.sort((a,b)=>a-b); bs.sort((a,b)=>a-b);
   const mid = Math.floor(rs.length/2);
-  const [hue, sat] = rgb2hsv(rs[mid], gs[mid], bs[mid]);
+  return rgb2hsv(rs[mid], gs[mid], bs[mid]);
+}
+function hueDist(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
 
-  // 하트 안쪽 여러 지점의 색조 편차로 레인보우(다색) 여부 판정.
-  // 하트 아이콘 자체가 작아서(반경 4~5px 정도) 오프셋이 너무 크면 하트 밖 배경까지 걸려
-  // 색조가 흩어진 것처럼 오판(거짓 레인보우)하므로 반경을 하트 안쪽으로 좁게 잡는다.
-  const spreadOffsets = [[0,0],[0,-3],[0,3],[-3,0],[3,0],[-2,-2],[2,2],[-2,2],[2,-2]];
-  const hues = [];
-  for (const [dx,dy] of spreadOffsets) {
-    const x=cx+dx, y=cy+dy;
-    if (x<0||y<0||x>=w||y>=h) continue;
-    const i=(y*w+x)*4;
-    const [hh,ss] = rgb2hsv(data[i],data[i+1],data[i+2]);
-    if (ss > 25) hues.push(hh);
-  }
-  let rainbow = false;
-  if (hues.length >= 5) {
-    let sx=0, sy=0;
-    for (const hh of hues) { const r=hh*Math.PI/180; sx+=Math.cos(r); sy+=Math.sin(r); }
-    const R = Math.sqrt(sx*sx+sy*sy)/hues.length; // 1=색조 일치, 0=색조가 사방으로 흩어짐
-    if (R < 0.6) rainbow = true;
-  }
+function detectHeartAt(data, w, h, cxN, cyN) {
+  const cx = Math.round(cxN), cy = Math.round(cyN);
+  // 하트 중앙(대표색) — 외곽선/하이라이트를 피해서 잡은 지점
+  const center = medianHsvAt(data, w, h, cx, cy, 2);
+  if (!center) return { color: null, confidence: 0 };
+  const [hue, sat] = center;
 
-  if (rainbow) return { color: 'rainbow', confidence: 0.5 };
+  // 레인보우 판별: 빨강·노랑·초록·파랑 하트는 위쪽 중앙부터 아래쪽 끝까지 색조가 거의 안 변하지만
+  // (실측 최대 22°), 레인보우는 스프라이트 자체가 위→아래로 색이 계속 바뀌는 그라데이션이라
+  // 같은 두 지점 사이 색조 차이가 훨씬 크다(실측 최소 69°). 중앙과 하트 아래쪽 끝 지점을 비교해서 구분한다.
+  const bottomOffset = Math.round(12 * (h / 960)); // 1280x960 참고 이미지 기준 오프셋 → 실제 이미지 크기에 비례 스케일
+  const bottom = medianHsvAt(data, w, h, cx, cy + bottomOffset, 2);
+  const rainbow = bottom ? hueDist(hue, bottom[0]) > 45 : false;
+
+  if (rainbow) return { color: 'rainbow', confidence: 0.7 };
   const color = classifyHue(hue, sat);
   return { color, confidence: color ? Math.min(1, sat/50) : 0 };
 }
