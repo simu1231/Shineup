@@ -383,7 +383,7 @@
   .pam-fail-form { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
   .pam-fail-form.hidden { display: none; }
   .pam-fail-label { color: #c9b0e8; white-space: nowrap; }
-  #pamFailDmg {
+  #pamFailGauge {
     width: 52px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(160,124,197,0.4);
     background: rgba(0,0,0,0.35); color: #fff; font-family: inherit; font-size: 12px;
   }
@@ -829,8 +829,8 @@
         <button class="pam-btn pam-fail" id="pamFailBtn">❌ 실패</button>
       </div>
       <div class="pam-fail-form hidden" id="pamFailForm">
-        <span class="pam-fail-label">게이지 감소량</span>
-        <input type="number" id="pamFailDmg" min="0" max="100" step="1">
+        <span class="pam-fail-label">실패 후 게이지</span>
+        <input type="number" id="pamFailGauge" min="0" max="100" step="1">
         <button class="pam-btn pam-confirm" id="pamFailConfirm">확인</button>
       </div>
     </div>
@@ -1621,7 +1621,10 @@ function showPlayActionMenu(h) {
   const st = COLOR_STATS[h.color];
   $('pamTitle').textContent = `#${h.id} ${st.name} — 결과 선택`;
   $('pamFailForm').classList.add('hidden');
-  $('pamFailDmg').value = Math.round((st.failMin + st.failMax) / 2);
+  const avgDmg = Math.round((st.failMin + st.failMax) / 2);
+  const gaugeInput = $('pamFailGauge');
+  gaugeInput.max = state.gauge;
+  gaugeInput.value = Math.max(0, state.gauge - avgDmg);
   const boardEl = $('board');
   const pt = boardEl.createSVGPoint();
   pt.x = h.x; pt.y = h.y;
@@ -1833,7 +1836,7 @@ function markHeartSuccess(h) {
   pushHistory();
 }
 
-function markHeartFail(h, dmg) {
+function markHeartFail(h, resultGauge) {
   if (!canActOnHeart(h)) return;
   state.attempts++;
   const hadBuff = state.buff > 0;
@@ -1841,7 +1844,9 @@ function markHeartFail(h, dmg) {
   state.consecBlue = 0;
 
   const before = state.gauge;
-  state.gauge = Math.max(0, state.gauge - dmg);
+  // 실패는 게이지를 깎을 뿐 올릴 수 없으니, 입력값이 실수로 현재 게이지보다 높아도 그 이상은 못 넘게 막는다.
+  state.gauge = Math.max(0, Math.min(before, resultGauge));
+  const dmg = before - state.gauge;
   log(`❌ ${COLOR_STATS[h.color].name} 실패 — 게이지 -${dmg} (${before}→${state.gauge})${hadBuff ? ' · 버프 소모됨(다음 시도부터 원래 확률)' : ''}`, 'fail');
 
   syncGauge(state.gauge);
@@ -2400,17 +2405,17 @@ $('pamSuccessBtn').addEventListener('click', () => {
 });
 $('pamFailBtn').addEventListener('click', () => {
   $('pamFailForm').classList.remove('hidden');
-  $('pamFailDmg').focus();
-  $('pamFailDmg').select();
+  $('pamFailGauge').focus();
+  $('pamFailGauge').select();
 });
 $('pamFailConfirm').addEventListener('click', () => {
   if (pamHeartId < 0) return;
   const h = hearts[pamHeartId];
-  const dmg = Math.max(0, Math.min(100, parseInt($('pamFailDmg').value, 10) || 0));
+  const resultGauge = Math.max(0, Math.min(GAUGE_MAX, parseInt($('pamFailGauge').value, 10) || 0));
   hidePlayActionMenu();
-  markHeartFail(h, dmg);
+  markHeartFail(h, resultGauge);
 });
-$('pamFailDmg').addEventListener('keydown', (e) => {
+$('pamFailGauge').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); $('pamFailConfirm').click(); }
 });
 
